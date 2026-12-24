@@ -1,40 +1,38 @@
-name: Upstream Sync
+name: Upstream Sync (preview branch)
 
+# Mirrors upstream into the non-production branch `upstream-sync` only.
+# Never pushes to main: merging upstream-sync -> main is a manual,
+# previewed step (see git-versioning-workflow.md) and is what triggers
+# the Cloudflare Pages production deployment.
 permissions:
   contents: write
 
 on:
   schedule:
-    - cron: "0 0 * * *" # every day
+    - cron: "17 3 * * 1" # weekly, Mon 03:17 UTC
   workflow_dispatch:
 
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
 jobs:
-  sync_latest_from_upstream:
-    name: Sync latest commits from upstream repo
+  sync:
+    name: Mirror upstream to upstream-sync branch
     runs-on: ubuntu-latest
     if: ${{ github.event.repository.fork }}
-
     steps:
-      # Step 1: run a standard checkout action
-      - name: Checkout target repo
-        uses: actions/checkout@v3
-
-      # Step 2: run the sync action
-      - name: Sync upstream changes
-        id: sync
-        uses: aormsby/Fork-Sync-With-Upstream-action@v3.4
+      - uses: actions/checkout@v4
         with:
-          upstream_sync_repo: cmliu/CF-Workers-SUB
-          upstream_sync_branch: main
-          target_sync_branch: main
-          target_repo_token: ${{ secrets.GITHUB_TOKEN }} # automatically generated, no need to set
-
-          # Set test_mode true to run tests instead of the true action!!
-          test_mode: false
-
-      - name: Sync check
-        if: failure()
+          fetch-depth: 0
+      - name: Fetch upstream and mirror to upstream-sync
         run: |
-          echo "[Error] 由于上游仓库的 workflow 文件变更，导致 GitHub 自动暂停了本次自动更新，你需要手动 Sync Fork 一次，详细教程请查看项目README.md "
-          echo "[Error] Due to a change in the workflow file of the upstream repository, GitHub has automatically suspended the scheduled automatic update. You need to manually sync your fork. Please refer to the project README.md for instructions. "
-          exit 1
+          set -euo pipefail
+          git remote add upstream https://github.com/cmliu/CF-Workers-SUB.git
+          git fetch --no-tags upstream archive
+          echo "upstream cmliu/CF-Workers-SUB@archive: $(git rev-parse FETCH_HEAD)"
+          echo "fork main: $(git rev-parse origin/main)"
+          counts=$(git rev-list --left-right --count origin/main...FETCH_HEAD)
+          echo "main...upstream (fork-only upstream-only): $counts" >> "$GITHUB_STEP_SUMMARY"
+          git push --force origin FETCH_HEAD:refs/heads/upstream-sync
+          echo "upstream-sync updated to $(git rev-parse FETCH_HEAD); main untouched, no production deploy." >> "$GITHUB_STEP_SUMMARY"
