@@ -1,15 +1,15 @@
 name: Upstream Sync (preview branch)
 
-# Mirrors upstream into the non-production branch `upstream-sync` only,
-# with one overlay commit that replaces upstream workflow files with this
-# safe workflow (so a later manual merge to main cannot restore an
-# upstream sync-to-main workflow or delete this one).
+# Mirrors the upstream tree into the non-production branch
+# `upstream-sync` as a single squashed commit on top of fork main,
+# with upstream workflow files replaced by this safe workflow.
+# (A plain mirror push is rejected by GitHub when upstream changed
+# workflow files, because the Actions token has no workflows scope.)
 # Never pushes to main: merging upstream-sync -> main is a manual,
 # previewed step and is what triggers the Cloudflare Pages production
-# deployment.
+# deployment. Preview = diff main...upstream-sync.
 permissions:
   contents: write
-  workflows: write
 
 on:
   schedule:
@@ -22,14 +22,14 @@ concurrency:
 
 jobs:
   sync:
-    name: Mirror upstream to upstream-sync branch
+    name: Mirror upstream tree to upstream-sync branch
     runs-on: ubuntu-latest
     if: ${{ github.event.repository.fork }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Fetch upstream and mirror to upstream-sync
+      - name: Fetch upstream and mirror tree to upstream-sync
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -39,12 +39,18 @@ jobs:
           upstream_sha=$(git rev-parse FETCH_HEAD)
           echo "upstream cmliu/CF-Workers-SUB@archive: $upstream_sha"
           echo "fork main: $(git rev-parse origin/main)"
-          counts=$(git rev-list --left-right --count origin/main...FETCH_HEAD)
+          counts=$(git rev-list --left-right --count origin/main...FETCH_HEAD || echo "n/a")
           echo "main...upstream (fork-only upstream-only): $counts" >> "$GITHUB_STEP_SUMMARY"
-          git checkout -B upstream-sync FETCH_HEAD
-          git rm -r -q --ignore-unmatch .github/workflows
+          echo "upstream head: $upstream_sha" >> "$GITHUB_STEP_SUMMARY"
+          git checkout -B upstream-sync origin/main
+          git read-tree -u --reset FETCH_HEAD
+          rm -rf .github/workflows
           git checkout origin/main -- .github/workflows/sync.yml
-          git add -A .github/workflows
-          git commit -q -m "ci: overlay safe upstream-sync workflow on upstream $upstream_sha" || echo "overlay: no change"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No tree changes vs main; upstream-sync left at main." >> "$GITHUB_STEP_SUMMARY"
+          else
+            git commit -q -m "mirror upstream cmliu/CF-Workers-SUB@$upstream_sha (squashed preview, safe workflow kept)"
+          fi
           git push --force origin upstream-sync
-          echo "upstream-sync = upstream $upstream_sha + workflow overlay; main untouched, no production deploy." >> "$GITHUB_STEP_SUMMARY"
+          echo "upstream-sync updated; main untouched, no production deploy." >> "$GITHUB_STEP_SUMMARY"
