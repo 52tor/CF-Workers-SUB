@@ -1,11 +1,15 @@
 name: Upstream Sync (preview branch)
 
-# Mirrors upstream into the non-production branch `upstream-sync` only.
+# Mirrors upstream into the non-production branch `upstream-sync` only,
+# with one overlay commit that replaces upstream workflow files with this
+# safe workflow (so a later manual merge to main cannot restore an
+# upstream sync-to-main workflow or delete this one).
 # Never pushes to main: merging upstream-sync -> main is a manual,
-# previewed step (see git-versioning-workflow.md) and is what triggers
-# the Cloudflare Pages production deployment.
+# previewed step and is what triggers the Cloudflare Pages production
+# deployment.
 permissions:
   contents: write
+  workflows: write
 
 on:
   schedule:
@@ -28,11 +32,19 @@ jobs:
       - name: Fetch upstream and mirror to upstream-sync
         run: |
           set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
           git remote add upstream https://github.com/cmliu/CF-Workers-SUB.git
           git fetch --no-tags upstream archive
-          echo "upstream cmliu/CF-Workers-SUB@archive: $(git rev-parse FETCH_HEAD)"
+          upstream_sha=$(git rev-parse FETCH_HEAD)
+          echo "upstream cmliu/CF-Workers-SUB@archive: $upstream_sha"
           echo "fork main: $(git rev-parse origin/main)"
           counts=$(git rev-list --left-right --count origin/main...FETCH_HEAD)
           echo "main...upstream (fork-only upstream-only): $counts" >> "$GITHUB_STEP_SUMMARY"
-          git push --force origin FETCH_HEAD:refs/heads/upstream-sync
-          echo "upstream-sync updated to $(git rev-parse FETCH_HEAD); main untouched, no production deploy." >> "$GITHUB_STEP_SUMMARY"
+          git checkout -B upstream-sync FETCH_HEAD
+          git rm -r -q --ignore-unmatch .github/workflows
+          git checkout origin/main -- .github/workflows/sync.yml
+          git add -A .github/workflows
+          git commit -q -m "ci: overlay safe upstream-sync workflow on upstream $upstream_sha" || echo "overlay: no change"
+          git push --force origin upstream-sync
+          echo "upstream-sync = upstream $upstream_sha + workflow overlay; main untouched, no production deploy." >> "$GITHUB_STEP_SUMMARY"
